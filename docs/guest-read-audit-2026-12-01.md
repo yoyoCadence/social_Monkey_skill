@@ -46,3 +46,13 @@ Facebook 的兩則 Reel 有播放進度，但畫面被登入視窗遮住。Insta
 | TT3 | 官方嵌入播放器同樣顯示不可用 | 同一播放器中的 TT2 對照樣本可實際播放。研究附錄收錄 TT3 的原始連結，這次未取得原片。 |
 
 指定影片的畫面取樣由 9 則增加到 11 則，其中 Facebook 由 0 增為 2 則。17 則讀到正文、說明或片段的計數維持。創作者逐字稿與外部參考資料按實際來源判讀。複測沒有使用帳號。
+
+## 影片字幕與語音複測
+
+| 測試 | 實際結果 |
+|---|---|
+| NASA 十月觀星 | [創作者逐字稿](https://science.nasa.gov/solar-system/skywatching/whats-up-october-2026-skywatching-tips-from-nasa/)可讀，包含土星、獵戶座流星雨、月亮與昴宿星團。官網逐字稿無時間碼。對應的 YouTube 影片在訪客環境要求登入驗證。 |
+| Facebook Crew‑13 預告 | 原影片可播放。播放器宣告字幕軌，但當時未載入可讀字幕文字，這次只保留影片畫面與貼文說明的證據。 |
+| 本機雙字幕 MKV 與單字幕 MP4 | 使用 FFmpeg 產生測試檔，逐一核對語言、字幕軌、分頁與原始時間碼。無字幕 MP4 回傳沒有字幕軌。 |
+| 本機英語錄音 | 用 Whisper 專案的 [JFK 音訊樣本](https://github.com/ggml-org/whisper.cpp/tree/master/samples)實測，從第 1 秒開始擷取，結果保留原始時間座標。零音量與超出檔案長度的區間均未產生文字。 |
+| 本機中英混合錄音 | [Sherpa-ONNX 公開樣本](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/tree/main/test_wavs)有可讀輸出。tiny 和 base 模型會把部分中文詞辨為拉丁字母，small 模型在這則樣本中辨出了「禮拜二」及「星期三」。這是功能實測，樣本數不足以估計轉錄正確率。 |

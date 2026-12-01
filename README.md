@@ -16,6 +16,20 @@ python3 scripts/read_social.py route -- 'https://www.threads.com/@threads/post/D
 python3 -m unittest discover -s tests -v
 ```
 
+### 本機影片與音訊
+
+安裝 FFmpeg 和 ffprobe 後可讀取影片內嵌字幕。多軌影片可用 `--stream` 選擇指定語言的字幕軌。
+
+```bash
+python3 scripts/read_social.py media-captions -- '/path/to/video.mkv'
+```
+
+無字幕時，可在獨立的 Python 環境安裝 `pywhispercpp`（實測版本 1.5.1），並提供本機 [Whisper GGML 模型](https://github.com/ggml-org/whisper.cpp/tree/master/models)。中文或中英混合語音請使用多語模型。音訊在本機處理。
+
+```bash
+python3 scripts/read_social.py transcribe --model '/path/to/ggml-model.bin' --language zh -- '/path/to/audio.wav'
+```
+
 - [Skill instructions](SKILL.md)
 - [Platform routes](references/platforms.md)
 - [20 則免登入試讀結果](docs/guest-read-audit-2026-12-01.md)

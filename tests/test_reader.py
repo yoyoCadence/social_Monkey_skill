@@ -2,11 +2,15 @@
 
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -14,6 +18,81 @@ import read_social as reader
 
 
 class ReaderTests(unittest.TestCase):
+    @unittest.skipUnless(find_spec("numpy"), "NumPy required by local speech recognition")
+    def test_machine_transcript_is_time_bounded_and_silence_stays_empty(self):
+        model = Mock()
+        model.return_value.transcribe.return_value = [
+            SimpleNamespace(t0=12, t1=110, text=" Example spoken line. "),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            media = root / "speech.wav"
+            model_path = root / "local.bin"
+            media.touch()
+            model_path.touch()
+            with patch.dict(sys.modules, {"pywhispercpp.model": SimpleNamespace(Model=model)}):
+                with patch.object(reader, "run_media_tool", return_value=b"\x01\x00" * 16000):
+                    result = reader.transcribe_media(media, model_path, "zh", 12.5, 1, 0)
+                self.assertEqual(result["source"], "machine_transcription")
+                self.assertEqual(result["status"], "transcript")
+                self.assertEqual(result["language_hint"], "zh")
+                self.assertEqual(result["segments"], [
+                    {"start_ms": 12620, "end_ms": 13500, "text": "Example spoken line."},
+                ])
+                model.reset_mock()
+                with patch.object(reader, "run_media_tool", return_value=b"\x00\x00" * 16000):
+                    result = reader.transcribe_media(media, model_path, "en", 0, 1, 0)
+                self.assertEqual(result["reason"], "digital_silence")
+                self.assertEqual(result["segments"], [])
+                model.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg tools required")
+    def test_media_captions_keep_language_stream_order_and_timestamps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            english = root / "english.srt"
+            chinese = root / "chinese.srt"
+            english.write_text("1\n00:00:00,200 --> 00:00:00,900\nAn English line.\n", encoding="utf-8")
+            chinese.write_text(
+                "1\n00:00:00,500 --> 00:00:01,250\n這是中文。\n\n"
+                "2\n00:00:01,500 --> 00:00:02,000\n下一句。\n",
+                encoding="utf-8",
+            )
+            video = root / "two subtitle tracks.mkv"
+            plain = root / "without subtitles.mp4"
+            ffmpeg = ["ffmpeg", "-nostdin", "-v", "error"]
+            subprocess.run([
+                *ffmpeg, "-f", "lavfi", "-i", "color=s=32x32:d=3", "-c:v", "mpeg4", str(plain),
+            ], capture_output=True, check=True, timeout=15)
+            subprocess.run([
+                *ffmpeg, "-i", str(plain), "-i", str(english), "-i", str(chinese),
+                "-map", "0:v", "-map", "1:s", "-map", "2:s", "-c", "copy",
+                "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=zho",
+                "-metadata:s:s:1", "title=Traditional Chinese", str(video),
+            ], capture_output=True, check=True, timeout=15)
+
+            decision = reader.read_media_captions(video, None, 0, 1)
+            self.assertEqual(decision["status"], "select_track")
+            self.assertEqual([(t["index"], t["language"]) for t in decision["tracks"]], [(1, "eng"), (2, "zho")])
+            first = reader.read_media_captions(video, 2, 0, 1)
+            second = reader.read_media_captions(video, 2, first["next_offset"], 1)
+            self.assertEqual(first["track"]["title"], "Traditional Chinese")
+            self.assertEqual(first["source"], "embedded_subtitles")
+            self.assertEqual(first["cues"], [{"start_ms": 500, "end_ms": 1250, "text": "這是中文。"}])
+            self.assertEqual(second["cues"], [{"start_ms": 1500, "end_ms": 2000, "text": "下一句。"}])
+            self.assertIsNone(second["next_offset"])
+            self.assertEqual(reader.read_media_captions(plain, None, 0, 80)["reason"], "no_subtitle_streams")
+            with self.assertRaisesRegex(ValueError, "stream index"):
+                reader.read_media_captions(video, 0, 0, 80)
+            single = root / "with subtitles.mp4"
+            subprocess.run([
+                *ffmpeg, "-i", str(plain), "-i", str(english), "-map", "0:v", "-map", "1:s",
+                "-c:v", "copy", "-c:s", "mov_text", "-metadata:s:s:0", "language=eng", str(single),
+            ], capture_output=True, check=True, timeout=15)
+            automatic = reader.read_media_captions(single, None, 0, 80)
+            self.assertEqual(automatic["track"]["codec"], "mov_text")
+            self.assertEqual(automatic["cues"], [{"start_ms": 200, "end_ms": 900, "text": "An English line."}])
+
     def test_facebook_share_and_group_selection(self):
         share = "https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.org%2Fstory"
         self.assertEqual(reader.route_url(share), {"platform": "facebook", "kind": "share", "url": share})
