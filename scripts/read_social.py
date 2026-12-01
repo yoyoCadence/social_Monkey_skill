@@ -34,7 +34,7 @@ SECRET_PARAM = re.compile(
 CAPTION_TIME = r"(?:\d{2,}:)?[0-5]\d:[0-5]\d[.,]\d{3}"
 CUE_TIMING = re.compile(rf"^({CAPTION_TIME})\s+-->\s+({CAPTION_TIME})(?:\s+.*)?$")
 CUE_MARKUP = re.compile(
-    r"</?(?:b|i|u|s|c(?:\.[^ >]+)*|v|lang|ruby|rt|font)(?:\s+[^>]*)?>"
+    r"</?(?:b|i|u|s|c|v|lang|ruby|rt|font)(?:\.[^\s.<>]+)*(?:\s+[^>]*)?>"
     r"|<\d{2}:\d{2}(?::\d{2})?\.\d{3}>",
     re.I,
 )
@@ -155,16 +155,30 @@ def route_url(url):
                     playback_url="https://www.facebook.com/plugins/video.php?" +
                     urlencode({"href": permalink, "show_text": "true"}),
                 )
+            elif (post := re.fullmatch(r"/[A-Za-z0-9._-]+/posts/([0-9]+|pfbid[A-Za-z0-9_-]+)/?", path)):
+                permalink = f"https://www.facebook.com{path}"
+                result.update(
+                    content_id=post.group(1),
+                    embed_url="https://www.facebook.com/plugins/post.php?" +
+                    urlencode({"href": permalink, "show_text": "true"}),
+                )
     elif platform == "youtube":
         if path.rstrip("/") == "/embed/videoseries":
             result["kind"] = "playlist"
             return result
-        video_id = dict(query).get("v", "") if path == "/watch" else ""
+        query_ids = {value for key, value in query if key == "v"}
+        video_id_pattern = r"[A-Za-z0-9_-]{11}"
         if belongs_to(host, "youtu.be"):
-            video_id = path.strip("/").split("/", 1)[0]
-        elif path.startswith(("/shorts/", "/embed/", "/live/", "/v/")):
-            video_id = path.split("/")[2]
-        if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            match = re.fullmatch(rf"/({video_id_pattern})/?", path)
+        else:
+            match = re.fullmatch(rf"/(?:shorts|embed|live|v)/({video_id_pattern})/?", path)
+        if match:
+            video_id = match.group(1)
+        elif path in {"/watch", "/watch/"} and not belongs_to(host, "youtu.be") and len(query_ids) == 1:
+            video_id = next(iter(query_ids))
+        else:
+            return result
+        if re.fullmatch(video_id_pattern, video_id) and (not query_ids or query_ids == {video_id}):
             selectors = keep_selectors(query, {"v", "si", "feature"})
             fragment = parts.fragment
             if (not {"start", "t"}.intersection(key for key, _ in selectors)
@@ -184,13 +198,19 @@ def route_url(url):
                 url=urlunsplit(("https", "www.threads.com", path.rstrip("/"),
                                 urlencode(keep_selectors(query, {"xmt"})), parts.fragment)),
             )
-    elif platform == "instagram" and re.fullmatch(r"/(?:p|reel|reels|tv)/[^/]+/?", path):
-        path = path.replace("/reels/", "/reel/", 1)
-        keep = keep_selectors(query, {"igsh", "igshid"})
-        result.update(
-            kind="post" if path.startswith("/p/") else "video",
-            url=urlunsplit(("https", "www.instagram.com", path, urlencode(keep), parts.fragment)),
-        )
+    elif platform == "instagram":
+        if path.startswith("/share/"):
+            result["kind"] = "share"
+        elif (post := re.fullmatch(r"/(?:(?P<actor>[A-Za-z0-9._]+)/)?(?P<surface>p|reel|reels|tv)/"
+                                   r"(?P<id>[A-Za-z0-9_-]+)/?", path)):
+            surface = "reel" if post["surface"] == "reels" else post["surface"]
+            normalized = path[:post.start("surface")] + surface + path[post.end("surface"):]
+            keep = keep_selectors(query, {"igsh", "igshid"})
+            result.update(
+                kind="post" if surface == "p" else "video",
+                content_id=post["id"],
+                url=urlunsplit(("https", "www.instagram.com", normalized, urlencode(keep), parts.fragment)),
+            )
     elif platform == "tiktok":
         if host in {"vm.tiktok.com", "vt.tiktok.com"} or path.startswith("/t/"):
             result["kind"] = "share"
@@ -203,6 +223,12 @@ def route_url(url):
                                 urlencode(keep_selectors(query, {"_t", "_r", "is_from_webapp"})),
                                 parts.fragment)),
             )
+        elif (player := re.fullmatch(r"/player/v1/([0-9]+)/?", path)):
+            result.update(kind="media", content_id=player.group(1))
+    elif platform == "bluesky":
+        if (post := re.fullmatch(r"/profile/([A-Za-z0-9._:-]+)/post/([2-7a-z]{13})/?", path)):
+            actor, record_key = post.groups()
+            result.update(kind="post", content_id=f"at://{actor}/app.bsky.feed.post/{record_key}")
 
     return result
 

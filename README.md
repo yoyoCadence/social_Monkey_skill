@@ -33,3 +33,4 @@ python3 scripts/read_social.py transcribe --model '/path/to/ggml-model.bin' --la
 - [Skill instructions](SKILL.md)
 - [Platform routes](references/platforms.md)
 - [20 則免登入試讀結果](docs/guest-read-audit-2026-12-01.md)
+- [網址與字幕審查修正及驗證紀錄](docs/review-verification-2026-12-01.md)

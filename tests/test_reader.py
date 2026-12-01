@@ -110,6 +110,81 @@ class ReaderTests(unittest.TestCase):
                                   "lc": ["comment"], "end": ["20"], "t": ["7"]})
         self.assertEqual(reader.route_url("https://www.youtube.com/embed/videoseries?list=PL123")["kind"], "playlist")
 
+    def test_youtube_conflicting_ids_and_extra_paths_keep_original_target(self):
+        video_id = "jNQXAC9IVRw"
+        another_id = "0w5hBQcFYaw"
+        ambiguous = [
+            f"https://www.youtube.com/watch?v={video_id}&v={another_id}",
+            f"https://www.youtube.com/watch?v={video_id}&v=",
+            f"https://youtu.be/{video_id}/extra",
+            f"https://www.youtube.com/shorts/{video_id}/extra",
+            f"https://www.youtube.com/live/{video_id}?v={another_id}",
+        ]
+        for url in ambiguous:
+            with self.subTest(url=url):
+                result = reader.route_url(url)
+                self.assertEqual((result["kind"], result["url"]), ("page", url))
+                self.assertNotIn("content_id", result)
+        duplicate = reader.route_url(f"https://www.youtube.com/watch?v={video_id}&v={video_id}&t=12")
+        self.assertEqual(duplicate["content_id"], video_id)
+        self.assertEqual(parse_qs(urlsplit(duplicate["url"]).query), {"v": [video_id], "t": ["12"]})
+
+    def test_instagram_named_permalink_and_share(self):
+        reel = reader.route_url("https://www.instagram.com/nasa/reel/Dd1gQBsCWE8/?igsh=share&t=12")
+        self.assertEqual(reel["kind"], "video")
+        self.assertEqual(reel["content_id"], "Dd1gQBsCWE8")
+        self.assertEqual(reel["url"], "https://www.instagram.com/nasa/reel/Dd1gQBsCWE8/?t=12")
+        carousel = reader.route_url("https://www.instagram.com/nasa/p/Abcd_123/?img_index=2")
+        self.assertEqual(carousel["kind"], "post")
+        self.assertEqual(carousel["content_id"], "Abcd_123")
+        self.assertTrue(carousel["url"].endswith("?img_index=2"))
+        self.assertEqual(reader.route_url("https://www.instagram.com/share/reel/opaque/")["kind"], "share")
+
+    def test_tiktok_player_input_identifies_media_without_assuming_video(self):
+        url = "https://www.tiktok.com/player/v1/6718335390845095173?description=1"
+        result = reader.route_url(url)
+        self.assertEqual(result["kind"], "media")
+        self.assertEqual(result["content_id"], "6718335390845095173")
+        self.assertEqual(result["url"], url)
+        self.assertEqual(reader.route_url(url.split("?")[0] + "/extra")["kind"], "page")
+
+    def test_facebook_post_embed_keeps_original_comment_scope(self):
+        cases = [("20531316728", "10154009990506729"), ("IMSSmx", "pfbid0123abcd")]
+        for actor, post_id in cases:
+            with self.subTest(post_id=post_id):
+                href = f"https://www.facebook.com/{actor}/posts/{post_id}/"
+                result = reader.route_url(href + "?comment_id=7&fbclid=tracking")
+                self.assertEqual(result["content_id"], post_id)
+                self.assertEqual(result["url"], href + "?comment_id=7")
+                embed = urlsplit(result["embed_url"])
+                self.assertEqual((embed.netloc, embed.path), ("www.facebook.com", "/plugins/post.php"))
+                self.assertEqual(parse_qs(embed.query), {"href": [href], "show_text": ["true"]})
+        for path in ("/groups/g/posts/123/", "/NASA/posts/123/extra", "/NASA/posts/not-an-id"):
+            self.assertNotIn("embed_url", reader.route_url("https://www.facebook.com" + path))
+
+    def test_bluesky_post_id_includes_actor_and_record_key(self):
+        path = "/profile/bsky.app/post/3mehbtjykb22n"
+        url = "https://bsky.app" + path
+        result = reader.route_url(url)
+        self.assertEqual(result["kind"], "post")
+        self.assertEqual(result["content_id"], "at://bsky.app/app.bsky.feed.post/3mehbtjykb22n")
+        did = reader.route_url(url.replace("/profile/bsky.app/", "/profile/did:plc:example/"))
+        self.assertNotEqual(did["content_id"], result["content_id"])
+        self.assertEqual(reader.route_url(url + "/liked-by")["kind"], "page")
+        self.assertEqual(reader.route_url("https://bsky.app/profile/bsky.app")["kind"], "page")
+
+    def test_styled_webvtt_cues_retain_speaker_and_escaped_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            track = Path(directory) / "styled.vtt"
+            track.write_text(
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n"
+                "<v.team Mira><b.highlight.bold>繁體</b> <i.note>口播</i> "
+                "<c.red>字幕</c> &lt;b.highlight&gt;</v>\n",
+                encoding="utf-8",
+            )
+            cues = reader.read_captions(track, 0, 80)["cues"]
+            self.assertEqual(cues[0]["text"], "[Mira] 繁體 口播 字幕 <b.highlight>")
+
     def test_facebook_official_player_preserves_selected_video(self):
         cases = [
             ("https://www.facebook.com/reel/1665351285019129/?fbclid=track&comment_id=8",
