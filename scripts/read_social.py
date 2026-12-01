@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Route public social links, read X Publish excerpts, and parse caption files."""
+"""Route public social links, read X Publish excerpts, and extract caption text."""
 
 import argparse
 import json
+import math
 import re
+import subprocess
 from html import unescape
 from html.parser import HTMLParser
 from http.client import HTTPException
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -37,6 +40,9 @@ CUE_MARKUP = re.compile(
 )
 X_PUBLISH = "https://publish.x.com/oembed"
 MAX_INPUT_BYTES = 2_000_000
+VIDEO_FORMATS = {"mp4": "mov", "m4v": "mov", "mov": "mov", "mkv": "matroska", "webm": "matroska"}
+AUDIO_FORMATS = {"wav": "wav", "mp3": "mp3", "m4a": "mov", "flac": "flac", "ogg": "ogg", "opus": "ogg"}
+TEXT_SUBTITLE_CODECS = {"subrip", "webvtt", "ass", "ssa", "mov_text", "text"}
 
 
 def belongs_to(host, domain):
@@ -311,9 +317,13 @@ def parse_timestamp(value):
     return seconds * 1000 + int(fraction)
 
 
-def read_captions(path, offset, limit):
+def validate_page(offset, limit):
     if offset < 0 or not 1 <= limit <= 250:
         raise ValueError("Use a nonnegative offset and a limit from 1 to 250.")
+
+
+def read_captions(path, offset, limit):
+    validate_page(offset, limit)
     if not path.is_file() or path.suffix.lower() not in {".vtt", ".srt"}:
         raise ValueError("Provide a local WebVTT (.vtt) or SubRip (.srt) file.")
     with path.open("rb") as stream:
@@ -363,15 +373,146 @@ def read_captions(path, offset, limit):
     }
 
 
+def run_media_tool(command, timeout):
+    try:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, check=True, timeout=timeout).stdout
+    except FileNotFoundError:
+        raise ValueError(f"Install {command[0]} to read the local media.") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"{command[0]} timed out while reading the local media.") from None
+    except subprocess.CalledProcessError:
+        raise ValueError(f"{command[0]} could not read the requested local media or track.") from None
+
+
+def read_media_captions(path, stream, offset, limit):
+    validate_page(offset, limit)
+    container = VIDEO_FORMATS.get(path.suffix.lower().lstrip("."))
+    if not container or not path.is_file():
+        raise ValueError("Provide a local MP4, M4V, MOV, MKV, or WebM video file.")
+    input_options = ["-protocol_whitelist", "file", "-f", container, "-i", str(path.resolve())]
+    raw = run_media_tool([
+        "ffprobe", "-v", "error", "-select_streams", "s",
+        "-show_entries", "stream=index,codec_name:stream_disposition=default,forced,hearing_impaired:stream_tags=language,title",
+        "-of", "json", *input_options,
+    ], timeout=15)
+
+    tracks = []
+    for item in json.loads(raw)["streams"]:
+        tags = item.get("tags", {})
+        flags = item.get("disposition", {})
+        language = tags.get("language")
+        tracks.append({
+            "index": item["index"],
+            "codec": item.get("codec_name"),
+            "language": language if language != "und" else None,
+            "title": tags.get("title"),
+            "default": bool(flags.get("default")),
+            "forced": bool(flags.get("forced")),
+            "hearing_impaired": bool(flags.get("hearing_impaired")),
+            "text_track": item.get("codec_name") in TEXT_SUBTITLE_CODECS,
+        })
+
+    if stream is None:
+        candidates = [track for track in tracks if track["text_track"] and not track["forced"]]
+        if not tracks:
+            return {"status": "unavailable", "reason": "no_subtitle_streams", "tracks": tracks}
+        if not any(track["text_track"] for track in tracks):
+            return {"status": "unavailable", "reason": "unsupported_subtitle_codec", "tracks": tracks}
+        if len(candidates) != 1:
+            return {"status": "select_track", "tracks": tracks}
+        track = candidates[0]
+    else:
+        track = next((entry for entry in tracks if entry["index"] == stream), None)
+        if track is None:
+            raise ValueError("The requested stream index is not an embedded subtitle track.")
+        if not track["text_track"]:
+            return {"status": "unavailable", "reason": "unsupported_subtitle_codec", "tracks": tracks}
+
+    with TemporaryDirectory() as tmp:
+        captions = Path(tmp) / "track.vtt"
+        run_media_tool([
+            "ffmpeg", "-nostdin", "-v", "error", "-xerror", *input_options,
+            "-map", f"0:{track['index']}", "-c:s", "webvtt",
+            "-fs", str(MAX_INPUT_BYTES + 1), str(captions),
+        ], timeout=45)
+        page = read_captions(captions, offset, limit)
+
+    return {**page, "source": "embedded_subtitles", "track": track, "tracks": tracks}
+
+
+def transcribe_media(path, model_path, language, start, duration, audio_track):
+    formats = {**VIDEO_FORMATS, **AUDIO_FORMATS}
+    container = formats.get(path.suffix.lower().lstrip("."))
+    if not container or not path.is_file():
+        raise ValueError("Provide a supported local audio or video file.")
+    if model_path.suffix.lower() != ".bin" or not model_path.is_file():
+        raise ValueError("Provide the path to an installed Whisper GGML .bin model.")
+    if not math.isfinite(start) or start < 0 or not 0 < duration <= 300 or audio_track < 0:
+        raise ValueError("Use a nonnegative start and audio track, and a duration of up to 300 seconds.")
+    if not re.fullmatch(r"auto|[a-z]{2,3}", language):
+        raise ValueError("Use an ISO language code such as zh or en, or auto.")
+
+    try:
+        import numpy as np
+        from pywhispercpp.model import Model
+    except ImportError:
+        raise ValueError("Install pywhispercpp and its dependencies for local transcription.") from None
+    pcm = run_media_tool([
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror",
+        "-ss", str(start), "-protocol_whitelist", "file", "-f", container,
+        "-i", str(path.resolve()), "-map", f"0:a:{audio_track}",
+        "-t", str(duration), "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
+    ], timeout=60)
+    samples = np.frombuffer(pcm, dtype="<i2")
+    start_ms = round(start * 1000)
+    end_ms = start_ms + len(samples) // 16
+    result = {
+        "status": "unavailable", "source": "machine_transcription",
+        "model": model_path.name,
+        "language_hint": language, "audio_track": audio_track,
+        "audio_start_ms": start_ms, "audio_end_ms": end_ms, "segments": [],
+    }
+    if not samples.any():
+        return {**result, "reason": "no_audio_in_range" if not len(samples) else "digital_silence"}
+
+    try:
+        model = Model(str(model_path.resolve()), print_progress=False, print_realtime=False,
+                      print_timestamps=False, redirect_whispercpp_logs_to=None)
+        decoded = model.transcribe(samples.astype(np.float32) / 32768.0, language=language)
+    except RuntimeError:
+        raise ValueError("Whisper could not load the model or transcribe the requested audio.") from None
+    for segment in decoded:
+        text = segment.text.strip()
+        segment_start = max(start_ms, start_ms + segment.t0 * 10)
+        segment_end = min(end_ms, start_ms + segment.t1 * 10)
+        if text and segment_start < segment_end:
+            result["segments"].append({"start_ms": segment_start, "end_ms": segment_end, "text": text})
+    if result["segments"]:
+        result["status"] = "transcript"
+        return result
+    return {**result, "reason": "no_speech_segments"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("route", "x-embed"):
         commands.add_parser(name).add_argument("url")
-    captions = commands.add_parser("captions")
-    captions.add_argument("--offset", type=int, default=0)
-    captions.add_argument("--limit", type=int, default=80)
-    captions.add_argument("path", type=Path)
+    for name in ("captions", "media-captions"):
+        captions = commands.add_parser(name)
+        captions.add_argument("--offset", type=int, default=0)
+        captions.add_argument("--limit", type=int, default=80)
+        captions.add_argument("path", type=Path)
+        if name == "media-captions":
+            captions.add_argument("--stream", type=int, help="Absolute subtitle stream index from ffprobe.")
+    speech = commands.add_parser("transcribe")
+    speech.add_argument("--model", type=Path, required=True, help="Path to an installed Whisper GGML model.")
+    speech.add_argument("--language", default="auto")
+    speech.add_argument("--start", type=float, default=0, help="Start time in seconds.")
+    speech.add_argument("--duration", type=float, default=120, help="Duration in seconds, up to 300.")
+    speech.add_argument("--audio-track", type=int, default=0, help="Zero-based audio track ordinal.")
+    speech.add_argument("path", type=Path)
     args = parser.parse_args()
 
     try:
@@ -379,6 +520,10 @@ def main():
             result = route_url(args.url)
         elif args.command == "x-embed":
             result = x_embed(args.url)
+        elif args.command == "media-captions":
+            result = read_media_captions(args.path, args.stream, args.offset, args.limit)
+        elif args.command == "transcribe":
+            result = transcribe_media(args.path, args.model, args.language, args.start, args.duration, args.audio_track)
         else:
             result = read_captions(args.path, args.offset, args.limit)
     except (OSError, ValueError) as error:

@@ -41,14 +41,19 @@ This makes a single cookie-free request to `publish.x.com/oembed` (no redirects)
 - [YouTube transcript help](https://support.google.com/youtube/answer/15930243) describes the guest-facing transcript control and [caption download requirements](https://developers.google.com/youtube/v3/docs/captions/download) document why this API does not replace it.
 - An official [X posts API](https://docs.x.com/x-api/posts/lookup/introduction) or another platform's public-read API may be available through preconfigured app credentials. Confirm current permissions, terms and billing before using a credentialed route.
 
-## Authorized attachments
+## Speech and subtitle reading
 
-Use the available media or transcription tool only if it can process the supplied or authorized media. Prefer local processing when available. If native transcription is unavailable and an approved local model is already installed, use it for audio with timestamps. When capabilities or source media are missing, quote only the evidence available.
+1. Read visible transcript cues or the creator's transcript for the exact video. A disabled captions button or an empty track exposes no words. A creator's transcript that has no timecodes still supports a speech summary. Use video times only when observed or explicitly provided.
+2. For authorized local MP4, M4V, MOV, MKV, or WebM files, run `media-captions` with FFmpeg and ffprobe installed. The command reads a unique non-forced text track automatically. On `select_track`, choose the demonstrated match from its listed language, title and flags. Pass the exact stream index with `--stream`. A forced track can cover only selected dialogue. Image-based subtitles require OCR. For supplied VTT/SRT files, run `captions`. Use `--offset` and `--limit` for both commands and keep the same selected stream through all pages.
+3. When automatic speech recognition is available, apply it to authorized local audio or video and keep its timecodes. The optional `transcribe` command uses FFmpeg, `pywhispercpp` and a locally provisioned [Whisper GGML model](https://github.com/ggml-org/whisper.cpp/tree/master/models). Use a multilingual model for Mandarin or mixed speech. Choose the audio track ordinal and language when known. For a long file, process consecutive time ranges with `--start` and `--duration`, with up to 300 seconds per call. Label its output as machine transcription and flag unclear terms. Speech captions, text burned into frames and machine transcription have different provenance. Report any missing coverage when the source or runtime supplies no readable speech evidence.
 
-For an authorized local video, select the subtitle track matching the language requested. Image-based subtitle tracks require OCR. Sample actual frames at relevant positions for visual claims.
+Use actual frames for claims about visuals. A screenshot of a caption is evidence for that displayed line at the sampled position.
 
 ```bash
-ffprobe -v error -select_streams s -show_streams -of json INPUT
-ffmpeg -nostdin -v error -i INPUT -map 0:s:0 subtitles.vtt
+python3 scripts/read_social.py media-captions -- '/absolute/path/video.mkv'
+python3 scripts/read_social.py media-captions --stream 2 --offset 0 -- '/absolute/path/video.mkv'
+python3 scripts/read_social.py captions -- '/absolute/path/subtitles.vtt'
+python3 scripts/read_social.py transcribe --model '/absolute/path/model.bin' --language zh \
+  --start 30 --duration 60 -- '/absolute/path/video.mp4'
 ffmpeg -nostdin -v error -ss 12.5 -i INPUT -frames:v 1 frame-12.5.png
 ```
