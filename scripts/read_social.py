@@ -132,6 +132,23 @@ def route_url(url):
                                 urlencode(keep_selectors(query, {"mibextid", "fbclid"})),
                                 parts.fragment)),
             )
+            if kind == "video":
+                video = re.search(r"/(?:reels?|videos?)/(?:[^/]+/)?([0-9]+)/?$", path)
+                if video:
+                    video_id = video.group(1)
+                    permalink = f"https://www.facebook.com{path}"
+                else:
+                    video_ids = {value for key, value in query if key in {"v", "id"}}
+                    if (path.rstrip("/") not in {"/watch", "/video.php"} or len(video_ids) != 1
+                            or not re.fullmatch(r"[0-9]+", next(iter(video_ids)))):
+                        return result
+                    video_id = next(iter(video_ids))
+                    permalink = "https://www.facebook.com/watch/?" + urlencode({"v": video_id})
+                result.update(
+                    content_id=video_id,
+                    playback_url="https://www.facebook.com/plugins/video.php?" +
+                    urlencode({"href": permalink, "show_text": "true"}),
+                )
     elif platform == "youtube":
         if path.rstrip("/") == "/embed/videoseries":
             result["kind"] = "playlist"
@@ -171,9 +188,11 @@ def route_url(url):
     elif platform == "tiktok":
         if host in {"vm.tiktok.com", "vt.tiktok.com"} or path.startswith("/t/"):
             result["kind"] = "share"
-        elif re.fullmatch(r"/@[^/]+/(?:video|photo)/[0-9]+/?", path):
+        elif (post := re.fullmatch(r"/@[^/]+/(video|photo)/([0-9]+)/?", path)):
             result.update(
-                kind="video" if "/video/" in path else "post",
+                kind="video" if post.group(1) == "video" else "post",
+                content_id=post.group(2),
+                playback_url=f"https://www.tiktok.com/player/v1/{post.group(2)}",
                 url=urlunsplit(("https", "www.tiktok.com", path.rstrip("/"),
                                 urlencode(keep_selectors(query, {"_t", "_r", "is_from_webapp"})),
                                 parts.fragment)),

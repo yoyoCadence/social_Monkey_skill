@@ -34,3 +34,15 @@ Facebook 的兩則 Reel 有播放進度，但畫面被登入視窗遮住。Insta
 | [TT3 @pantera.negraoficial｜影片連結](https://www.tiktok.com/@pantera.negraoficial/video/7585930314946465027) | 指定影片無法取得 | 初次開啟為空白，載入後原頁顯示影片目前無法觀看。未取得指定影片的內容。 |
 | [TT4 @tierra.dorada｜掉髮主題](https://www.tiktok.com/@tierra.dorada/video/7569857680299330818) | 貼文說明＋影片取樣 | 貼文以掉髮為主題。約 00:19 的畫面可見創作者對鏡頭展示自己的頭髮。 |
 | [TT5 @farmaciagaldeano｜免沖洗護髮](https://www.tiktok.com/@farmaciagaldeano/video/7577402131934678294) | 貼文說明＋影片取樣 | 文字介紹免沖洗抗毛躁噴霧及黑色星期五促銷。約 00:18 的畫面在藥局內，畫面文字提到優惠。 |
+
+## 免登入備援複測
+
+| 樣本 | 複測結果 | 已核對的證據 |
+|---|---|---|
+| FB1 | 官方嵌入播放器可播放原 Reel | 影片 ID 1665351285019129。約 00:28 的畫面標示 Saturn，另取得 [NASA 官網逐字稿](https://science.nasa.gov/solar-system/skywatching/whats-up-october-2026-skywatching-tips-from-nasa/)，原貼文的短連結導向該文章。 |
+| FB2 | 官方播放器仍顯示影片不可用 | 影片 ID 1408202287429345。平台未指出確切原因。 |
+| FB3 | 官方嵌入播放器可播放原 Reel | 影片 ID 1134423309335584。約 00:06 的畫面標示飛行員 Luke Delaney。[NASA+ 直播頁](https://plus.nasa.gov/scheduled-video/nasas-spacex-crew-13-launch/)是同場任務的獨立來源。 |
+| FB4 | 官方貼文嵌入仍顯示不可用 | [墨西哥衛生部工作報告](https://sil.gobernacion.gob.mx/Archivos/Documentos/2024/09/asun_4775335_20240919_1726763182.pdf#page=172)以相同連結列出貼文主題，原貼文內容仍缺。 |
+| TT3 | 官方嵌入播放器同樣顯示不可用 | 同一播放器中的 TT2 對照樣本可實際播放。研究附錄收錄 TT3 的原始連結，這次未取得原片。 |
+
+指定影片的畫面取樣由 9 則增加到 11 則，其中 Facebook 由 0 增為 2 則。17 則讀到正文、說明或片段的計數維持。創作者逐字稿與外部參考資料按實際來源判讀。複測沒有使用帳號。
