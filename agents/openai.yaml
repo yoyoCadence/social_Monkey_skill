@@ -1,0 +1,13 @@
+interface:
+  display_name: 公開社群內容閱讀
+  short_description: Read public social posts and video transcripts
+  default_prompt: 用 $read-public-social 讀這個公開貼文或影片，整理重點並標明來源。
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

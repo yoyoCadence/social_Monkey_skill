@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Route public social links, read X Publish excerpts, and parse caption files."""
+
+import argparse
+import json
+import re
+from html import unescape
+from html.parser import HTMLParser
+from http.client import HTTPException
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+PLATFORMS = {
+    "facebook": ("facebook.com", "fb.watch", "fb.com"),
+    "x": ("x.com", "twitter.com"),
+    "threads": ("threads.com", "threads.net"),
+    "instagram": ("instagram.com",),
+    "youtube": ("youtube.com", "youtu.be", "youtube-nocookie.com"),
+    "tiktok": ("tiktok.com",),
+    "reddit": ("reddit.com", "redd.it"),
+    "bluesky": ("bsky.app",),
+}
+X_STATUS = re.compile(r"/(?:i/web|[A-Za-z0-9_]{1,15})/status/([0-9]{1,25})(?:/|$)")
+SECRET_PARAM = re.compile(
+    r"^(?:access_token|refresh_token|id_token|auth|auth_token|authorization|api_key|token|signature|sig|"
+    r"session(?:_?id)?|invite(?:_?token|_?code)?|code|key|x-amz-.+|x-goog-.+)$", re.I
+)
+CAPTION_TIME = r"(?:\d{2,}:)?[0-5]\d:[0-5]\d[.,]\d{3}"
+CUE_TIMING = re.compile(rf"^({CAPTION_TIME})\s+-->\s+({CAPTION_TIME})(?:\s+.*)?$")
+CUE_MARKUP = re.compile(
+    r"</?(?:b|i|u|s|c(?:\.[^ >]+)*|v|lang|ruby|rt|font)(?:\s+[^>]*)?>"
+    r"|<\d{2}:\d{2}(?::\d{2})?\.\d{3}>",
+    re.I,
+)
+X_PUBLISH = "https://publish.x.com/oembed"
+MAX_INPUT_BYTES = 2_000_000
+
+
+def belongs_to(host, domain):
+    return host == domain or host.endswith("." + domain)
+
+
+def keep_selectors(query, omit):
+    return [(key, value) for key, value in query
+            if key not in omit and not key.startswith("utm_")]
+
+
+def check_public_url(url, depth=0):
+    """Check URL fields before returning or handing off share links."""
+    if depth > 4:
+        raise ValueError("Use the direct public permalink instead of nested redirects.")
+    if "\\" in url or any(ord(char) < 32 or ord(char) == 127 for char in url):
+        raise ValueError("Use a public permalink without control characters.")
+    parts = urlsplit(url)
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("Use a public permalink without credentials.")
+    # Hash-routed clients can put a query after a fragment path.
+    fragment_query = parts.fragment.split("?", 1)[-1]
+    for fields in (parts.query, fragment_query):
+        for key, value in parse_qsl(fields, keep_blank_values=True, max_num_fields=100):
+            if SECRET_PARAM.fullmatch(key):
+                raise ValueError("The URL may contain a credential. Use the public permalink.")
+            if value.lower().startswith(("https://", "http://", "//", "/")):
+                check_public_url(value, depth + 1)
+
+
+def route_url(url):
+    if any(character.isspace() for character in url) or "\\" in url:
+        raise ValueError("Use the original, URL-encoded public permalink.")
+    check_public_url(url)
+    parts = urlsplit(url)
+    host = (parts.hostname or "").rstrip(".").lower()
+    if parts.scheme not in {"http", "https"} or not host or "." not in host:
+        raise ValueError("Provide an absolute public HTTP(S) URL.")
+    if parts.port not in {None, 80, 443}:
+        raise ValueError("Use a standard public permalink without credentials.")
+    query = parse_qsl(parts.query, keep_blank_values=True, max_num_fields=100)
+
+    path = parts.path or "/"
+    platform = next(
+        (
+            name for name, domains in PLATFORMS.items()
+            if any(belongs_to(host, domain) for domain in domains)
+        ),
+        "web",
+    )
+    result = {"platform": platform, "kind": "page", "url": url}
+
+    if platform == "x":
+        match = X_STATUS.match(path)
+        if match:
+            status_id = match.group(1)
+            status_path = path[:match.end()].rstrip("/")
+            suffix = path[len(status_path):].rstrip("/")
+            media = re.fullmatch(r"/(video|photo)/([1-9][0-9]{0,3})", suffix)
+            if suffix and not media:
+                return result
+            result.update(
+                kind="post", content_id=status_id, url=f"https://x.com{status_path}"
+            )
+            if media:
+                result["post_url"] = result["url"]
+                result["url"] += suffix
+                result["attachment"] = media.group(1)
+                result["attachment_index"] = int(media.group(2))
+            return result
+        if re.match(r"/(?:i|[A-Za-z0-9_]{1,15})/article/[^/]+", path):
+            result.update(kind="article", url=f"https://x.com{path.rstrip('/')}")
+    elif platform == "facebook":
+        if (belongs_to(host, "fb.watch") or path.startswith(("/share/", "/sharer/"))
+                or path in {"/l.php", "/sharer.php"}):
+            result["kind"] = "share"
+        elif host in {"m.facebook.com", "mbasic.facebook.com", "www.facebook.com", "facebook.com"}:
+            keys = {key for key, _ in query}
+            if re.search(r"(?:^|/)(?:videos?|reels?)/[^/]+", path) or (
+                path.rstrip("/") in {"/watch", "/video.php"} and keys.intersection({"v", "id"})
+            ):
+                kind = "video"
+            elif (re.search(r"/(?:posts|permalink)/[^/]+", path)
+                  or path in {"/permalink.php", "/story.php", "/photo.php", "/photo/"}
+                  and keys.intersection({"fbid", "story_fbid"})
+                  or path.startswith("/groups/") and "multi_permalinks" in keys):
+                kind = "post"
+            else:
+                return result
+            result.update(
+                kind=kind,
+                url=urlunsplit(("https", "www.facebook.com", path,
+                                urlencode(keep_selectors(query, {"mibextid", "fbclid"})),
+                                parts.fragment)),
+            )
+    elif platform == "youtube":
+        if path.rstrip("/") == "/embed/videoseries":
+            result["kind"] = "playlist"
+            return result
+        video_id = dict(query).get("v", "") if path == "/watch" else ""
+        if belongs_to(host, "youtu.be"):
+            video_id = path.strip("/").split("/", 1)[0]
+        elif path.startswith(("/shorts/", "/embed/", "/live/", "/v/")):
+            video_id = path.split("/")[2]
+        if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            selectors = keep_selectors(query, {"v", "si", "feature"})
+            fragment = parts.fragment
+            if (not {"start", "t"}.intersection(key for key, _ in selectors)
+                    and re.fullmatch(r"t=[0-9hms]+", fragment)):
+                selectors.extend(parse_qsl(fragment))
+                fragment = ""
+            result.update(
+                kind="video", content_id=video_id,
+                url=urlunsplit(("https", "www.youtube.com", "/watch",
+                                urlencode([("v", video_id), *selectors]), fragment)),
+            )
+    elif platform == "threads":
+        post = re.fullmatch(r"/@[^/]+/post/([A-Za-z0-9_-]+)(?:/[^/]+)?/?", path)
+        if post:
+            result.update(
+                kind="post", content_id=post.group(1),
+                url=urlunsplit(("https", "www.threads.com", path.rstrip("/"),
+                                urlencode(keep_selectors(query, {"xmt"})), parts.fragment)),
+            )
+    elif platform == "instagram" and re.fullmatch(r"/(?:p|reel|reels|tv)/[^/]+/?", path):
+        path = path.replace("/reels/", "/reel/", 1)
+        keep = keep_selectors(query, {"igsh", "igshid"})
+        result.update(
+            kind="post" if path.startswith("/p/") else "video",
+            url=urlunsplit(("https", "www.instagram.com", path, urlencode(keep), parts.fragment)),
+        )
+    elif platform == "tiktok":
+        if host in {"vm.tiktok.com", "vt.tiktok.com"} or path.startswith("/t/"):
+            result["kind"] = "share"
+        elif re.fullmatch(r"/@[^/]+/(?:video|photo)/[0-9]+/?", path):
+            result.update(
+                kind="video" if "/video/" in path else "post",
+                url=urlunsplit(("https", "www.tiktok.com", path.rstrip("/"),
+                                urlencode(keep_selectors(query, {"_t", "_r", "is_from_webapp"})),
+                                parts.fragment)),
+            )
+
+    return result
+
+
+class XPostHTML(HTMLParser):
+    """Keep the top-level post paragraph and check its own permalink."""
+
+    def __init__(self, status_id):
+        super().__init__(convert_charrefs=True)
+        self.status_id = status_id
+        self.depth = 0
+        self.in_paragraph = False
+        self.ignored = None
+        self.text = []
+        self.attribution_ids = set()
+        self.excerpt = ""
+
+    def handle_starttag(self, tag, attrs):
+        if self.ignored:
+            return
+        if tag in {"script", "style"}:
+            self.ignored = tag
+        elif tag == "blockquote":
+            self.depth += 1
+            if self.depth == 1:
+                self.text = []
+                self.attribution_ids.clear()
+        elif self.depth == 1:
+            if tag == "p":
+                if self.text:
+                    self.text.append("\n")
+                self.in_paragraph = True
+            elif tag == "br" and self.in_paragraph:
+                self.text.append("\n")
+            elif tag == "a" and not self.in_paragraph:
+                href = dict(attrs).get("href") or ""
+                try:
+                    parsed = urlsplit(href)
+                except ValueError:
+                    return
+                match = X_STATUS.fullmatch(parsed.path)
+                if match and parsed.hostname in {"x.com", "www.x.com", "twitter.com", "www.twitter.com"}:
+                    self.attribution_ids.add(match.group(1))
+
+    def handle_endtag(self, tag):
+        if self.ignored:
+            if self.ignored == tag:
+                self.ignored = None
+        elif tag == "p" and self.depth == 1:
+            self.in_paragraph = False
+        elif tag == "blockquote" and self.depth:
+            self.depth -= 1
+            if self.depth == 0:
+                self.in_paragraph = False
+                if self.attribution_ids == {self.status_id} and not self.excerpt:
+                    self.excerpt = "\n".join(
+                        line.strip() for line in "".join(self.text).splitlines()
+                    ).strip()
+
+    def handle_data(self, data):
+        if not self.ignored and self.depth == 1 and self.in_paragraph:
+            self.text.append(data)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
+def x_embed(url):
+    source = route_url(url)
+    if source["platform"] != "x" or not source.get("content_id"):
+        raise ValueError("X Publish requires a public X status permalink.")
+
+    endpoint = X_PUBLISH + "?" + urlencode({
+        "url": source.get("post_url", source["url"]), "omit_script": "true", "hide_thread": "true",
+    })
+    result = {"url": source["url"], "source": endpoint, "status": "unavailable"}
+    if "attachment" in source:
+        result.update(post_url=source["post_url"], evidence_scope="parent_post_text")
+    request = Request(endpoint, headers={"Accept": "application/json"})
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=6) as response:
+            raw = response.read(MAX_INPUT_BYTES + 1)
+        if len(raw) > MAX_INPUT_BYTES:
+            return {**result, "reason": "response_too_large"}
+        payload = json.loads(raw)
+    except HTTPError as error:
+        return {**result, "reason": "rate_limited" if error.code == 429 else "http_error",
+                "http_status": error.code}
+    except (HTTPException, OSError):
+        return {**result, "reason": "network_unavailable"}
+    except (UnicodeDecodeError, ValueError):
+        return {**result, "reason": "invalid_response"}
+
+    markup = payload.get("html") if isinstance(payload, dict) else None
+    if not isinstance(markup, str):
+        return {**result, "reason": "missing_embed"}
+    parser = XPostHTML(source["content_id"])
+    parser.feed(markup)
+    parser.close()
+    if not parser.excerpt:
+        return {**result, "reason": "no_matching_post_text"}
+    return {**result, "status": "excerpt", "text": parser.excerpt}
+
+
+def parse_timestamp(value):
+    whole, fraction = re.split(r"[.,]", value)
+    seconds = 0
+    for field in whole.split(":"):
+        seconds = seconds * 60 + int(field)
+    return seconds * 1000 + int(fraction)
+
+
+def read_captions(path, offset, limit):
+    if offset < 0 or not 1 <= limit <= 250:
+        raise ValueError("Use a nonnegative offset and a limit from 1 to 250.")
+    if not path.is_file() or path.suffix.lower() not in {".vtt", ".srt"}:
+        raise ValueError("Provide a local WebVTT (.vtt) or SubRip (.srt) file.")
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_INPUT_BYTES + 1)
+    if len(raw) > MAX_INPUT_BYTES:
+        raise ValueError("The caption file exceeds 2 MB. Split it into time ranges.")
+
+    try:
+        content = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        if not raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            raise ValueError("Use UTF-8 or UTF-16 with a byte order mark.") from None
+        content = raw.decode("utf-16")
+
+    content = content.replace("\r\n", "\n").replace("\r", "\n").strip()
+    cues = []
+    skipped_blocks = 0
+    for block in re.split(r"\n(?:[ \t]*\n)+", content):
+        lines = block.splitlines()
+        if not lines or re.match(r"^(?:WEBVTT|NOTE|STYLE|REGION)(?:\s|$)", lines[0]):
+            continue
+        for index, line in enumerate(lines[:2]):
+            timing = CUE_TIMING.fullmatch(line.strip())
+            if timing:
+                break
+        else:
+            skipped_blocks += 1
+            continue
+        start, end = (parse_timestamp(value) for value in timing.groups())
+        cue_text = re.sub(r"<br\s*/?>", "\n", "\n".join(lines[index + 1:]), flags=re.I)
+        if path.suffix.lower() == ".vtt":
+            cue_text = re.sub(r"<v(?:\.[^\s>]+)*\s+([^>]+)>", r"[\1] ", cue_text, flags=re.I)
+        text = unescape(CUE_MARKUP.sub("", cue_text)).strip()
+        if start >= end or not text:
+            skipped_blocks += 1
+            continue
+        cues.append({"start_ms": start, "end_ms": end, "text": text})
+
+    page = cues[offset:offset + limit]
+    return {
+        "status": "captions" if page else "unavailable",
+        "format": path.suffix[1:].lower(),
+        "total_cues": len(cues),
+        "skipped_blocks": skipped_blocks,
+        "next_offset": offset + limit if offset + limit < len(cues) else None,
+        "cues": page,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("route", "x-embed"):
+        commands.add_parser(name).add_argument("url")
+    captions = commands.add_parser("captions")
+    captions.add_argument("--offset", type=int, default=0)
+    captions.add_argument("--limit", type=int, default=80)
+    captions.add_argument("path", type=Path)
+    args = parser.parse_args()
+
+    try:
+        if args.command == "route":
+            result = route_url(args.url)
+        elif args.command == "x-embed":
+            result = x_embed(args.url)
+        else:
+            result = read_captions(args.path, args.offset, args.limit)
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"{error}\n")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
