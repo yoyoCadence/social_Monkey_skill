@@ -31,6 +31,33 @@ class ReaderTests(unittest.TestCase):
                                   "lc": ["comment"], "end": ["20"], "t": ["7"]})
         self.assertEqual(reader.route_url("https://www.youtube.com/embed/videoseries?list=PL123")["kind"], "playlist")
 
+    def test_facebook_official_player_preserves_selected_video(self):
+        cases = [
+            ("https://www.facebook.com/reel/1665351285019129/?fbclid=track&comment_id=8",
+             "1665351285019129", "https://www.facebook.com/reel/1665351285019129/"),
+            ("https://www.facebook.com/NASA/videos/title/1408202287429345/",
+             "1408202287429345", "https://www.facebook.com/NASA/videos/title/1408202287429345/"),
+            ("https://m.facebook.com/watch/?v=123&t=7", "123", "https://www.facebook.com/watch/?v=123"),
+        ]
+        for url, video_id, expected_href in cases:
+            with self.subTest(url=url):
+                result = reader.route_url(url)
+                self.assertEqual(result["content_id"], video_id)
+                player = urlsplit(result["playback_url"])
+                self.assertEqual((player.netloc, player.path), ("www.facebook.com", "/plugins/video.php"))
+                self.assertEqual(parse_qs(player.query), {"href": [expected_href], "show_text": ["true"]})
+        for url in ("https://www.facebook.com/watch/?v=123&v=456",
+                    "https://www.facebook.com/share/r/example/", "https://www.facebook.com/reel/"):
+            self.assertNotIn("playback_url", reader.route_url(url))
+
+    def test_tiktok_official_player_uses_the_target_id(self):
+        url = "https://www.tiktok.com/@author/video/7585930314946465027?comment_id=3"
+        route = reader.route_url(url)
+        self.assertEqual(route["url"], url)
+        self.assertEqual(route["content_id"], "7585930314946465027")
+        self.assertEqual(route["playback_url"], "https://www.tiktok.com/player/v1/7585930314946465027")
+        self.assertNotIn("playback_url", reader.route_url("https://vm.tiktok.com/example/"))
+
     def test_selectors_on_other_platforms(self):
         cases = [
             ("https://instagram.com/p/abc/?img_index=2&comment_id=8&igsh=share", "img_index=2&comment_id=8"),
