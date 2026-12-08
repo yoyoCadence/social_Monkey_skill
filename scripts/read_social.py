@@ -352,7 +352,9 @@ def parse_timestamp(value):
 
 
 def validate_page(offset, limit):
-    if offset < 0 or not 1 <= limit <= 250:
+    if limit is None and offset == 0:
+        return
+    if offset < 0 or limit is None or not 1 <= limit <= 250:
         raise ValueError("Use a nonnegative offset and a limit from 1 to 250.")
 
 
@@ -423,13 +425,14 @@ def read_captions(path, offset, limit):
             continue
         cues.append({"start_ms": start, "end_ms": end, "text": text})
 
-    page = cues[offset:offset + limit]
+    end = None if limit is None else offset + limit
+    page = cues[offset:end]
     return {
         "status": "captions" if page else "unavailable",
         "format": path.suffix[1:].lower(),
         "total_cues": len(cues),
         "skipped_blocks": skipped_blocks,
-        "next_offset": offset + limit if offset + limit < len(cues) else None,
+        "next_offset": end if end is not None and end < len(cues) else None,
         "cues": page,
     }
 

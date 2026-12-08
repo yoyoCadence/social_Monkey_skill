@@ -18,6 +18,7 @@ class ArticleDocument(HTMLParser):
         super().__init__()
         self.stack = []
         self.regions = {"article": [], "main": []}
+        self.tables = []
         self.title = []
 
     def handle_starttag(self, tag, attrs):
@@ -34,7 +35,30 @@ class ArticleDocument(HTMLParser):
         if not ignored and tag in BLOCK:
             self.handle_data("\n")
         if tag not in VOID:
-            self.stack.append((tag, ignored, region))
+            table_part = self.start_table_part(tag, attrs) if not ignored else None
+            self.stack.append((tag, ignored, region, table_part))
+
+    def start_table_part(self, tag, attrs):
+        if tag == "table":
+            regions = {id(frame[2]) for frame in self.stack if frame[2] is not None}
+            if regions:
+                rows = []
+                self.tables.append((regions, rows))
+                return rows
+        if tag in {"tr", "td", "th"}:
+            parents = {"tr": {"table"}, "td": {"tr", "table"}, "th": {"tr", "table"}}
+            for ancestor, _, _, part in reversed(self.stack):
+                if ancestor in parents[tag]:
+                    if part is None or (tag != "tr" and ancestor == "table"):
+                        break
+                    child = [] if tag == "tr" else {
+                        "header": tag == "th", "parts": [],
+                        **{key: int(attrs[key]) for key in ("colspan", "rowspan")
+                           if re.fullmatch(r"[0-9]{1,4}", attrs.get(key) or "")},
+                    }
+                    part.append(child)
+                    return child
+        return None
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -60,14 +84,20 @@ class ArticleDocument(HTMLParser):
         preformatted = any(frame[0] == "pre" for frame in self.stack)
         if not preformatted and text != "\n":
             text = re.sub(r"\s+", " ", text)
-        for _, _, region in self.stack:
+        for _, _, region, _ in self.stack:
             if region is not None:
                 if not preformatted and text == " " and (not region or region[-1].endswith("\n")):
                     continue
                 region.append(text)
+        for ancestor, _, _, part in reversed(self.stack):
+            if ancestor == "table":
+                break
+            if ancestor in {"th", "td"} and part is not None:
+                part["parts"].append(text)
+                break
 
 
-def read_article(path, offset, limit):
+def read_article(path, offset, limit, include_tables=False):
     with path.open("rb") as file:
         raw = file.read(MAX_HTML + 1)
     if len(raw) > MAX_HTML:
@@ -81,13 +111,21 @@ def read_article(path, offset, limit):
     result = {"source": "provided_html", "status": "unavailable", "evidence_scope": "article_text",
               "title": "".join(parser.title).strip(), "blocks": []}
     for candidates in parser.regions.values():
-        readable = ["".join(parts) for parts in candidates if "".join(parts).strip()]
+        readable = [(id(parts), "".join(parts)) for parts in candidates if "".join(parts).strip()]
         if len(readable) > 1:
             return {**result, "reason": "multiple_content_regions"}
         if readable:
-            blocks = [block.strip("\n") for block in re.split(r"\n[ \t]*\n", readable[0]) if block.strip()]
-            next_offset = offset + limit
-            return {**result, "status": "text", "blocks": blocks[offset:next_offset],
-                    "total_blocks": len(blocks), "offset": offset,
-                    "next_offset": next_offset if next_offset < len(blocks) else None}
+            region_id, content = readable[0]
+            blocks = [block.strip("\n") for block in re.split(r"\n[ \t]*\n", content) if block.strip()]
+            end = None if limit is None else offset + limit
+            result.update(status="text", blocks=blocks[offset:end], total_blocks=len(blocks), offset=offset,
+                          next_offset=end if end is not None and end < len(blocks) else None)
+            if include_tables:
+                tables = [rows for regions, rows in parser.tables if region_id in regions and any(rows)]
+                result["tables"] = [
+                    [[{**{key: value for key, value in cell.items() if key != "parts"},
+                        "text": " ".join("".join(cell["parts"]).split())} for cell in row] for row in rows if row]
+                    for rows in tables
+                ]
+            return result
     return {**result, "reason": "no_main_text"}

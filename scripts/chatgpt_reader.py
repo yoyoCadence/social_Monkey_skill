@@ -64,7 +64,8 @@ class ShareDocument(HTMLParser):
 
 
 def page_messages(result, title, messages, partial, offset, limit):
-    page = messages[offset:offset + limit]
+    end = None if limit is None else offset + limit
+    page = messages[offset:end]
     next_offset = offset + len(page)
     return {**result, "status": "partial" if partial else "transcript",
             "title": title if isinstance(title, str) else "", "messages": page,
