@@ -13,6 +13,13 @@ Start with the exact public URL. Try the original in a guest session only if the
 | Bluesky | Verify both the actor and record key for a `/profile/<actor>/post/<record-key>` link. If a handle redirects or has changed, verify the returned actor before attributing the post. | Follow media attached to that exact post and keep quoted-post media attributed to its own post. |
 | Other sites | Read the canonical public post or article. If a site has a documented read API or supports a public feed applicable to the use, use that as available. | Look for a creator-published transcript, public captions, or permitted playback. Use provided media if public access is unavailable. |
 
+## General web reading
+
+1. Open the exact public URL using an available web reader. Verify the destination and inspect the body or relevant full section. Search results, page titles and previews alone support only metadata.
+2. For a PDF or other document exposed publicly, follow the actual document link and use the available document reader. When a web reader returns only a client-rendered shell, use an approved guest browser if appropriate. Inspect the visible main content or a document outline in one pass before using individual expand or pagination controls. Treat unloaded or collapsed sections as unread.
+3. If the user provides saved UTF-8 HTML, run `python3 scripts/read_social.py article -- '/path/to/article.html'`. The parser selects one article or main region and omits scripts and common navigation elements. Use `--offset` and `--limit` for text blocks. It does not run page code or load remote assets. If the file has multiple candidate regions, select the relevant section from the available context or read the page with an approved web reader.
+4. Report what was retrieved. A server error, an explicit access restriction, and missing readable text are different observations. For a known restriction, use only an authorized source or user-provided material. For a share that fails upstream, request a separately shared relevant reply or a selected export if the platform provides one.
+
 ## Guest page checks from live tests
 
 - **Facebook and Instagram.** An explicit close button on a sign-up prompt may reveal the public post. Facebook Reels can expose an excerpt in the page text and run a video whose picture is obscured by a login overlay. Record the excerpt and report visual coverage as unavailable when the overlay prevents frame inspection.
@@ -43,11 +50,18 @@ This makes a single cookie-free request to `publish.x.com/oembed` (no redirects)
 - **Unavailable.** Report the reason returned for that link. An HTTP success without a transcript is insufficient evidence. Stop if the share is restricted or unavailable. Request the relevant pasted text or a permitted export when needed. See [ChatGPT sharing](https://help.openai.com/en/articles/7925741-sharing-conversations-and-scheduled-tasks-in-chatgpt) and [ChatGPT data export](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data).
 
 ```bash
-python3 scripts/read_social.py chatgpt -- 'https://chatgpt.com/share/<share-id>'
+python3 scripts/read_social.py chatgpt --index -- 'https://chatgpt.com/share/<share-id>'
+python3 scripts/read_social.py chatgpt-select --export '/path/to/export.zip' --output './one-chat.json' -- 'https://chatgpt.com/c/<conversation-id>'
 python3 scripts/read_social.py chatgpt --export '/path/to/conversations.json' -- 'https://chatgpt.com/c/<conversation-id>'
 ```
 
-Use `--index` to inspect short message previews when the task targets specific parts of a long chat. Read the matching offsets without `--index` for evidence. Use `--offset` and `--limit` to page through messages, and follow `next_offset` when the task needs the full available text. Mark incomplete pagination as partial coverage.
+Use `--index` to inspect short message previews when the task targets specific parts of a long chat. Read the matching offsets without `--index` for evidence. Use `--offset` and `--limit` to page through messages, and follow `next_offset` when the task needs the full available text. Mark incomplete pagination as partial coverage. `chatgpt-select` reads the full export on the user's own computer and writes only the selected active branch's visible user and assistant text. Keep the original account archive on the user's computer.
+
+## Claude conversations
+
+Use `python3 scripts/read_social.py claude --index -- 'https://claude.ai/share/<share-id>'` for a public [Claude chat snapshot](https://support.claude.com/en/articles/16762437-public-links-for-shared-chats). The reader requests the public viewer's same-origin JSON and verifies the snapshot ID. Use `--offset` and `--limit` to read the desired messages. An explicitly provided matching public JSON snapshot can be read locally with `--snapshot '/path/to/snapshot.json'`.
+
+An original `/chat/` link requires an authorized source. If the service returns a verification challenge or access restriction, stop and ask for permitted material, such as selected visible text. On snapshots with attachments, interactive elements or tool blocks, report that the extracted coverage is the available conversation text.
 
 ## Platform references
 
