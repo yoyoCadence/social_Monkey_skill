@@ -16,6 +16,19 @@ python3 scripts/read_social.py route -- 'https://www.threads.com/@threads/post/D
 python3 -m unittest discover -s tests -v
 ```
 
+### 一次擷取、搜尋和交接
+
+```bash
+python3 scripts/social_evidence.py read 'https://chatgpt.com/share/<share-id>' --output evidence.json
+python3 scripts/social_evidence.py search evidence.json '原文關鍵詞'
+python3 scripts/social_evidence.py handoff evidence.json --notes notes.json --output handoff.md
+python3 scripts/verify_matrix.py
+```
+
+新增入口整合公開分享、網頁讀取提示和本機附件。ChatGPT 和 Claude 分享可嘗試直接擷取結構化文字，儲存後可離線搜尋及製作含引用的 Markdown。也可匯入 HTML 表格、PDF 文字、圖片 OCR、字幕、語音轉錄和影片影格，證據保留訊息編號、頁碼或時間。驗證矩陣分別呈現網址辨識、即時訪客驗證及已保存資料的內容覆蓋。
+
+[證據、交接與驗證使用方式](references/evidence.md)
+
 ### ChatGPT 對話
 
 ChatGPT 公開分享網址 `/share/<share-id>` 可直接解析文字。用 `--index` 快速看有編號的訊息預覽，或用 `--offset` 和 `--limit` 讀指定訊息。
