@@ -16,6 +16,21 @@ python3 scripts/read_social.py route -- 'https://www.threads.com/@threads/post/D
 python3 -m unittest discover -s tests -v
 ```
 
+### ChatGPT 對話
+
+ChatGPT 公開分享網址 `/share/<share-id>` 可直接解析文字。用 `--index` 快速看有編號的訊息預覽，或用 `--offset` 和 `--limit` 讀指定訊息。
+
+```bash
+python3 scripts/read_social.py chatgpt --index -- 'https://chatgpt.com/share/<share-id>'
+python3 scripts/read_social.py chatgpt --offset 2 --limit 3 -- 'https://chatgpt.com/share/<share-id>'
+```
+
+專案內或一般對話的 `/c/<conversation-id>` 可搭配你提供的 ChatGPT 對話 JSON 匯出檔。指令會在本機比對指定 ID 並讀取該對話的目前分支。
+
+```bash
+python3 scripts/read_social.py chatgpt --export './conversations.json' -- 'https://chatgpt.com/c/<conversation-id>'
+```
+
 ### 本機影片與音訊
 
 安裝 FFmpeg 和 ffprobe 後可讀取影片內嵌字幕。多軌影片可用 `--stream` 選擇指定語言的字幕軌。

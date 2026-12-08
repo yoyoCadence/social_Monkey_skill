@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Route public social links, read X Publish excerpts, and extract caption text."""
+"""Route public links and read ChatGPT shares, X excerpts, and captions."""
 
 import argparse
 import json
@@ -14,6 +14,8 @@ from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+import chatgpt_reader
 
 
 PLATFORMS = {
@@ -86,6 +88,8 @@ def route_url(url):
     query = parse_qsl(parts.query, keep_blank_values=True, max_num_fields=100)
 
     path = parts.path or "/"
+    if host in chatgpt_reader.HOSTS:
+        return chatgpt_reader.route_chatgpt(path, url)
     platform = next(
         (
             name for name, domains in PLATFORMS.items()
@@ -348,6 +352,21 @@ def validate_page(offset, limit):
         raise ValueError("Use a nonnegative offset and a limit from 1 to 250.")
 
 
+def read_chatgpt(url, export, offset, limit):
+    validate_page(offset, limit)
+    source = route_url(url)
+    if source["kind"] == "chatgpt_conversation":
+        if export is not None:
+            return chatgpt_reader.read_export(source, export, offset, limit)
+        return {"url": source["url"], "status": "unavailable",
+                "reason": "requires_authorized_source", "messages": []}
+    if source["kind"] != "chatgpt_share":
+        raise ValueError("Provide a ChatGPT /share/ link or a /c/ conversation link.")
+    if export is not None:
+        raise ValueError("Use the original ChatGPT /c/ conversation link with --export.")
+    return chatgpt_reader.read_share(source, build_opener(NoRedirect()), offset, limit)
+
+
 def read_captions(path, offset, limit):
     validate_page(offset, limit)
     if not path.is_file() or path.suffix.lower() not in {".vtt", ".srt"}:
@@ -525,6 +544,12 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("route", "x-embed"):
         commands.add_parser(name).add_argument("url")
+    chatgpt = commands.add_parser("chatgpt", help="Read a ChatGPT share or local conversation export.")
+    chatgpt.add_argument("--export", type=Path, help="Local ChatGPT conversation JSON export.")
+    chatgpt.add_argument("--offset", type=int, default=0)
+    chatgpt.add_argument("--limit", type=int, default=20)
+    chatgpt.add_argument("--index", action="store_true", help="Show message previews instead of bodies.")
+    chatgpt.add_argument("url")
     for name in ("captions", "media-captions"):
         captions = commands.add_parser(name)
         captions.add_argument("--offset", type=int, default=0)
@@ -544,6 +569,15 @@ def main():
     try:
         if args.command == "route":
             result = route_url(args.url)
+        elif args.command == "chatgpt":
+            result = read_chatgpt(args.url, args.export, args.offset, args.limit)
+            if args.index and result["status"] in ("transcript", "partial"):
+                result["output"] = "message_index"
+                result["messages"] = [
+                    {"role": message["role"], "id": message["id"], "offset": offset,
+                     "characters": len(message["text"]), "preview": message["text"][:120]}
+                    for offset, message in enumerate(result["messages"], start=args.offset)
+                ]
         elif args.command == "x-embed":
             result = x_embed(args.url)
         elif args.command == "media-captions":

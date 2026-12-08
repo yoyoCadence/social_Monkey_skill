@@ -36,6 +36,19 @@ python3 scripts/read_social.py x-embed -- 'https://x.com/<handle>/status/<id>'
 
 This makes a single cookie-free request to `publish.x.com/oembed` (no redirects) and yields only text within a matching status embed, without evaluating scripts. Record it as an excerpt. X embeds may retain text after an original becomes unavailable. Skip this fallback if the original is known to be private, deleted, or audience-restricted. If the runtime has no outbound access, use its public web surface or an approved guest browser when available. An embed error alone does not determine the post's visibility.
 
+## ChatGPT conversations
+
+- **Public share.** For a ChatGPT conversation `/share/<share-id>`, request the public HTML document and read its structured conversation transcript locally. The reader uses a single guest request, verifies the share identity, follows zero redirects and executes no page code. Report `partial` if the page supplies fallback Markdown, is still streaming, or includes content beyond the extracted text. A share can contain a single response or a conversation snapshot. Files, images, interactive widgets, other branches and project contents are outside the reader's coverage.
+- **Original conversation.** `/c/<conversation-id>` and `/g/<project>/c/<conversation-id>` identify the original chat. For guest reading, ask for a link created using the conversation's Share action when suitable. Personal-account shares can be viewed by anyone with the link. A managed or shared-project link may require membership. For sensitive content, use the selected portion pasted by the user or an explicitly provided local JSON export. Read only the exact conversation ID and its active branch. Avoid requesting an entire account export when a selected conversation or pasted text is sufficient.
+- **Unavailable.** Report the reason returned for that link. An HTTP success without a transcript is insufficient evidence. Stop if the share is restricted or unavailable. Request the relevant pasted text or a permitted export when needed. See [ChatGPT sharing](https://help.openai.com/en/articles/7925741-sharing-conversations-and-scheduled-tasks-in-chatgpt) and [ChatGPT data export](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data).
+
+```bash
+python3 scripts/read_social.py chatgpt -- 'https://chatgpt.com/share/<share-id>'
+python3 scripts/read_social.py chatgpt --export '/path/to/conversations.json' -- 'https://chatgpt.com/c/<conversation-id>'
+```
+
+Use `--index` to inspect short message previews when the task targets specific parts of a long chat. Read the matching offsets without `--index` for evidence. Use `--offset` and `--limit` to page through messages, and follow `next_offset` when the task needs the full available text. Mark incomplete pagination as partial coverage.
+
 ## Platform references
 
 - [Meta announcement in the Facebook Graph API reference](https://developers.facebook.com/docs/graph-api/reference/oembed-post/) covers tokenless oEmbed and scope. [Facebook's public player](https://developers.facebook.com/docs/plugins/embedded-video-player/) describes captions in the public UI. Use Meta oEmbed only for the documented display purpose, not as an ingestion API. [Instagram](https://developers.facebook.com/documentation/instagram-platform/oembed) and [Threads](https://developers.facebook.com/documentation/threads/tools-and-resources/embed-a-threads-post) explicitly restrict reuse of their endpoint data.
