@@ -63,6 +63,10 @@ Use `python3 scripts/read_social.py claude --index -- 'https://claude.ai/share/<
 
 An original `/chat/` link requires an authorized source. If the service returns a verification challenge or access restriction, stop and ask for permitted material, such as selected visible text. On snapshots with attachments, interactive elements or tool blocks, report that the extracted coverage is the available conversation text.
 
+## Verify conversation shares
+
+Run `python3 scripts/verify_shares.py` to check the built-in public ChatGPT and Claude controls from the current environment. Pass one or more public share URLs after `--` to check those instead. Reports contain only check results and message counts. `live_guest` tests retrieval and parsing. `--snapshot` checks parsing of one explicitly provided matching Claude snapshot offline. A challenge or rate limit stops subsequent checks for that platform during the run.
+
 ## Platform references
 
 - [Meta announcement in the Facebook Graph API reference](https://developers.facebook.com/docs/graph-api/reference/oembed-post/) covers tokenless oEmbed and scope. [Facebook's public player](https://developers.facebook.com/docs/plugins/embedded-video-player/) describes captions in the public UI. Use Meta oEmbed only for the documented display purpose, not as an ingestion API. [Instagram](https://developers.facebook.com/documentation/instagram-platform/oembed) and [Threads](https://developers.facebook.com/documentation/threads/tools-and-resources/embed-a-threads-post) explicitly restrict reuse of their endpoint data.

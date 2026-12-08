@@ -50,6 +50,20 @@ python3 scripts/read_social.py article -- '/path/to/saved-article.html'
 
 Claude 分享讀取公開快照。網站要求驗證時，回報該狀態。一般網頁優先使用環境提供的讀網頁功能。若已取得本機 UTF-8 HTML，`article` 可讀單一文章或主區塊。
 
+### 自動驗證分享讀取
+
+```bash
+python3 scripts/verify_shares.py
+python3 scripts/verify_shares.py --expected-count 16 -- 'https://claude.ai/share/<share-id>'
+python3 scripts/verify_shares.py --snapshot './snapshot.json' -- 'https://claude.ai/share/<share-id>'
+```
+
+預設會跑 ChatGPT 和 Claude 各一個已知公開樣本，檢查正文、角色、訊息數量與來源。也可傳入一個或多個分享網址。JSON 報告保留平台、狀態、已驗證則數及耗時。對話標題、網址與正文省略。
+
+- `live_guest` 實測訪客能否取到並解析正文。 `offline_snapshot` 只驗證已取得的 Claude 快照。
+- 退出碼 `0` 代表全部通過，`1` 代表有結果未達驗證條件，`2` 代表驗證未完成，例如部分讀取、網站驗證或上游錯誤。命令用法錯誤也以 `2` 結束，並在標準錯誤顯示原因。
+- 遇到驗證頁或流量限制時，同一輪會跳過該平台剩下的樣本。對於長對話，單次驗證上限為 250 則可讀訊息，仍有後續則標記為部分讀取。
+
 ### 網頁閱讀策略
 
 1. 先使用公開正文、平台提供的對話快照或字幕。文字能直接取得時，優先用文字，長內容先看索引再讀相關段落。
