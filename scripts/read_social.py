@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Route public links and read ChatGPT shares, X excerpts, and captions."""
+"""Route public links and read shared chats, article HTML, X excerpts, and captions."""
 
 import argparse
 import json
@@ -15,7 +15,9 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+import article_reader
 import chatgpt_reader
+import claude_reader
 
 
 PLATFORMS = {
@@ -90,6 +92,8 @@ def route_url(url):
     path = parts.path or "/"
     if host in chatgpt_reader.HOSTS:
         return chatgpt_reader.route_chatgpt(path, url)
+    if host in claude_reader.HOSTS:
+        return claude_reader.route_claude(path, url)
     platform = next(
         (
             name for name, domains in PLATFORMS.items()
@@ -367,6 +371,18 @@ def read_chatgpt(url, export, offset, limit):
     return chatgpt_reader.read_share(source, build_opener(NoRedirect()), offset, limit)
 
 
+def read_claude(url, snapshot, offset, limit):
+    validate_page(offset, limit)
+    source = route_url(url)
+    if source["kind"] == "claude_conversation":
+        return {"url": source["url"], "status": "unavailable",
+                "reason": "requires_authorized_source", "messages": []}
+    if source["kind"] != "claude_share":
+        raise ValueError("Provide a Claude /share/ link or an original /chat/ link.")
+    opener = None if snapshot is not None else build_opener(NoRedirect())
+    return claude_reader.read_share(source, opener, snapshot, offset, limit)
+
+
 def read_captions(path, offset, limit):
     validate_page(offset, limit)
     if not path.is_file() or path.suffix.lower() not in {".vtt", ".srt"}:
@@ -544,12 +560,24 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("route", "x-embed"):
         commands.add_parser(name).add_argument("url")
-    chatgpt = commands.add_parser("chatgpt", help="Read a ChatGPT share or local conversation export.")
-    chatgpt.add_argument("--export", type=Path, help="Local ChatGPT conversation JSON export.")
-    chatgpt.add_argument("--offset", type=int, default=0)
-    chatgpt.add_argument("--limit", type=int, default=20)
-    chatgpt.add_argument("--index", action="store_true", help="Show message previews instead of bodies.")
-    chatgpt.add_argument("url")
+    for name in ("chatgpt", "claude"):
+        chat = commands.add_parser(name, help=f"Read a {name} shared conversation.")
+        chat.add_argument("--offset", type=int, default=0)
+        chat.add_argument("--limit", type=int, default=20)
+        chat.add_argument("--index", action="store_true", help="Show message previews instead of bodies.")
+        chat.add_argument("url")
+        if name == "chatgpt":
+            chat.add_argument("--export", type=Path, help="Local ChatGPT data export ZIP or JSON.")
+        else:
+            chat.add_argument("--snapshot", type=Path, help="User-provided Claude public snapshot JSON.")
+    export = commands.add_parser("chatgpt-select", help="Save only one conversation's visible text locally.")
+    export.add_argument("--export", type=Path, required=True, help="ChatGPT data export ZIP or conversation JSON.")
+    export.add_argument("--output", type=Path, required=True, help="New JSON file to write.")
+    export.add_argument("url", help="The original ChatGPT /c/ conversation link.")
+    article = commands.add_parser("article", help="Read one article or main region from supplied HTML.")
+    article.add_argument("--offset", type=int, default=0)
+    article.add_argument("--limit", type=int, default=30)
+    article.add_argument("path", type=Path)
     for name in ("captions", "media-captions"):
         captions = commands.add_parser(name)
         captions.add_argument("--offset", type=int, default=0)
@@ -569,8 +597,11 @@ def main():
     try:
         if args.command == "route":
             result = route_url(args.url)
-        elif args.command == "chatgpt":
-            result = read_chatgpt(args.url, args.export, args.offset, args.limit)
+        elif args.command in ("chatgpt", "claude"):
+            if args.command == "chatgpt":
+                result = read_chatgpt(args.url, args.export, args.offset, args.limit)
+            else:
+                result = read_claude(args.url, args.snapshot, args.offset, args.limit)
             if args.index and result["status"] in ("transcript", "partial"):
                 result["output"] = "message_index"
                 result["messages"] = [
@@ -578,6 +609,14 @@ def main():
                      "characters": len(message["text"]), "preview": message["text"][:120]}
                     for offset, message in enumerate(result["messages"], start=args.offset)
                 ]
+        elif args.command == "chatgpt-select":
+            source = route_url(args.url)
+            if source["kind"] != "chatgpt_conversation":
+                raise ValueError("Use the original ChatGPT /c/ conversation link with chatgpt-select.")
+            result = chatgpt_reader.select_export(source, args.export, args.output)
+        elif args.command == "article":
+            validate_page(args.offset, args.limit)
+            result = article_reader.read_article(args.path, args.offset, args.limit)
         elif args.command == "x-embed":
             result = x_embed(args.url)
         elif args.command == "media-captions":

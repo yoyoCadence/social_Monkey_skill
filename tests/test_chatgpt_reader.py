@@ -9,6 +9,7 @@ from email.message import Message
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import read_social as reader
@@ -103,7 +104,8 @@ class ChatGPTReaderTests(unittest.TestCase):
         self.assertEqual(self.public_read(markup + markup)["reason"], "ambiguous_transcript")
 
     def test_reports_unavailable_or_redirect_without_following(self):
-        for status, reason in ((302, "redirect_refused"), (403, "access_restricted"), (404, "share_unavailable")):
+        for status, reason in ((302, "redirect_refused"), (403, "access_restricted"),
+                               (404, "share_unavailable"), (503, "upstream_unavailable")):
             with self.subTest(status=status), patch.object(reader, "build_opener") as build:
                 build.return_value.open.side_effect = HTTPError(SHARE, status, "", {}, None)
                 result = reader.read_chatgpt(SHARE, None, 0, 20)
@@ -148,3 +150,36 @@ class ChatGPTReaderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid active conversation branch"):
                 reader.read_chatgpt(PROJECT_CHAT, export, 0, 20)
             build.assert_not_called()
+
+    def test_select_one_export_from_zip_without_copying_hidden_or_account_data(self):
+        conversation = {
+            "id": CONVERSATION_ID, "title": "選定對話", "current_node": "answer",
+            "account_email": "do-not-copy@example.com",
+            "mapping": {
+                "private": export_node(None, "system", ["hidden system"]),
+                "question": export_node("private", "user", ["使用者文字"]),
+                "answer": export_node("question", "assistant", ["可見回覆"], channel="final"),
+                "alternate": export_node("question", "assistant", ["alternate branch"], channel="final"),
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "export.zip"
+            output = Path(directory) / "one-chat.json"
+            with ZipFile(archive, "w") as bundle:
+                bundle.writestr("conversations-000.json", json.dumps([{"id": SHARE_ID, "title": "unrelated"}]))
+                bundle.writestr("conversations-001.json", json.dumps([conversation]))
+                bundle.writestr("user.json", "private account record")
+                bundle.writestr("../../untrusted.html", "must not be extracted")
+
+            result = json.loads(subprocess.check_output([
+                sys.executable, reader.__file__, "chatgpt-select", "--export", str(archive),
+                "--output", str(output), "--", PROJECT_CHAT,
+            ]))
+            self.assertEqual(result["messages_written"], 2)
+            raw = output.read_text(encoding="utf-8")
+            for value in ("unrelated", "do-not-copy", "private account record", "hidden system", "alternate branch"):
+                self.assertNotIn(value, raw)
+            page = reader.read_chatgpt(PROJECT_CHAT, output, 0, 20)
+            self.assertEqual([m["text"] for m in page["messages"]], ["使用者文字", "可見回覆"])
+            with self.assertRaises(FileExistsError):
+                reader.chatgpt_reader.select_export(reader.route_url(PROJECT_CHAT), archive, output)
