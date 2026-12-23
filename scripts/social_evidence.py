@@ -74,8 +74,9 @@ def read_attachment(route, path, options):
         coverage = {"reason": article.get("reason")} if article["status"] == "unavailable" else {}
     elif suffix in {".txt", ".md"}:
         body = media_evidence.bounded_bytes(path, 8 * 1024 * 1024).decode("utf-8-sig")
-        sections = [{"kind": "provided_text", "text": text}
-                    for text in re.split(r"\n[ \t]*\n", body) if text.strip()]
+        # blank lines (even with spaces, or several in a row) separate paragraphs; no paragraph starts or ends blank
+        sections = [{"kind": "provided_text", "text": text.strip()}
+                    for text in re.split(r"\n\s*\n", body) if text.strip()]
         coverage = {}
     else:
         return evidence_record.create(source, "unavailable", reason="unsupported_file_type",
