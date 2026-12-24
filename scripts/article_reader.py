@@ -8,9 +8,13 @@ IGNORED = {"aside", "button", "footer", "form", "head", "iframe", "nav", "noscri
            "script", "style", "svg", "template"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
         "meta", "param", "source", "track", "wbr"}
-BLOCK = {"blockquote", "br", "dd", "div", "dt", "h1", "h2", "h3", "h4", "h5", "h6",
-         "hr", "li", "p", "pre", "section", "table", "td", "th", "tr"}
+BLOCK = {"blockquote", "br", "dd", "div", "dl", "dt", "h1", "h2", "h3", "h4", "h5", "h6",
+         "hr", "li", "menu", "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul"}
 MAX_HTML = 8 * 1024 * 1024
+# Start tags that end an open <p> (HTML lets </p> be left out before them), as browsers parse it.
+P_CLOSERS = {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption",
+             "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "menu",
+             "nav", "ol", "p", "pre", "section", "table", "ul"}
 
 
 class ArticleDocument(HTMLParser):
@@ -22,6 +26,7 @@ class ArticleDocument(HTMLParser):
         self.title = []
 
     def handle_starttag(self, tag, attrs):
+        self.close_implied(tag)
         attrs = dict(attrs)
         role = attrs.get("role")
         ignored = ((bool(self.stack) and self.stack[-1][1]) or tag in IGNORED
@@ -37,6 +42,19 @@ class ArticleDocument(HTMLParser):
         if tag not in VOID:
             table_part = self.start_table_part(tag, attrs) if not ignored else None
             self.stack.append((tag, ignored, region, table_part))
+
+    def close_implied(self, tag):
+        """End a <p> or list item whose end tag was left out, so paragraphs stay separate blocks."""
+        if tag in P_CLOSERS and self.stack and self.stack[-1][0] == "p":
+            self.handle_endtag("p")
+        if tag in ("li", "dt", "dd"):
+            same = {"li"} if tag == "li" else {"dt", "dd"}
+            for frame in reversed(self.stack):
+                if frame[0] in ("ul", "ol", "dl", "menu", "table"):
+                    break
+                if frame[0] in same:
+                    self.handle_endtag(frame[0])
+                    break
 
     def start_table_part(self, tag, attrs):
         if tag == "table":
@@ -69,7 +87,8 @@ class ArticleDocument(HTMLParser):
         for i in range(len(self.stack) - 1, -1, -1):
             frame = self.stack[i]
             if frame[0] == tag:
-                if not frame[1] and tag in BLOCK:
+                # also when the closed element only holds blocks whose end tags were left out (<ul><li>…</ul>)
+                if any(not f[1] and f[0] in BLOCK for f in self.stack[i:]):
                     self.handle_data("\n")
                 del self.stack[i:]
                 return
